@@ -62,6 +62,7 @@ class B3DataReport:
     missing_sessions: list[dt.date] = field(default_factory=list)
     short_sessions: list[dt.date] = field(default_factory=list)
     holiday_sessions: list[dt.date] = field(default_factory=list)
+    rolls: list[str] = field(default_factory=list)
 
     def __str__(self) -> str:
         def show(days: list[dt.date]) -> str:
@@ -79,6 +80,7 @@ class B3DataReport:
                 f"  pregoes curtos       {show(self.short_sessions)}",
                 f"  negocio em feriado   {show(self.holiday_sessions)}",
             ]
+            + ([f"  rolagens             {len(self.rolls)}"] if self.rolls else [])
         )
 
 
@@ -320,7 +322,7 @@ def prepare_bars(
     n0 = len(df)
     df = df[~df.index.duplicated(keep="last")]
     dup = n0 - len(df)
-    tf = _infer_timeframe(df.index)
+    _infer_timeframe(df.index)  # recusa dado diario antes de procurar o fuso
 
     if source_tz == "auto":
         tz = detect_source_tz(df.index, spec.symbol)
@@ -334,28 +336,34 @@ def prepare_bars(
     keep = _in_session(local, spec.symbol)
     df = df.loc[keep, list(OHLCV_COLUMNS)].astype("float64")
     df.index = pd.DatetimeIndex(local[keep].tz_convert("UTC"), name=INDEX_NAME)
-    validate_ohlcv(df)
+    report = audit_bars(df, spec.symbol, source_tz=tz)
+    report.dropped_duplicates = dup
+    report.dropped_out_of_session = int((~keep).sum())
+    return df, report
 
+
+def audit_bars(df: pd.DataFrame, symbol: str, *, source_tz: str) -> B3DataReport:
+    """Confere o esquema e procura pregoes ausentes, curtos ou em feriado."""
+    spec = get_instrument(symbol)
+    validate_ohlcv(df[list(OHLCV_COLUMNS)])
+    tf = _infer_timeframe(df.index)
     days = pd.Series(df.index.tz_convert(BR_TIMEZONE).date)
     per_day = days.value_counts().sort_index()
     cal = B3SessionCalendar(spec.session)
     normal = [d for d in per_day.index if cal.holidays.partial_session(d) is None]
     typical = float(per_day.loc[normal].median()) if normal else float(per_day.median())
-    report = B3DataReport(
+    return B3DataReport(
         symbol=spec.symbol,
         timeframe=tf.code,
-        source_tz=tz,
+        source_tz=source_tz,
         n_bars=len(df),
         n_sessions=len(per_day),
         start=df.index[0],
         end=df.index[-1],
-        dropped_duplicates=dup,
-        dropped_out_of_session=int((~keep).sum()),
         missing_sessions=cal.missing_sessions(df.index, per_day.index[0], per_day.index[-1]),
         short_sessions=[d for d in normal if per_day.loc[d] < 0.8 * typical],
         holiday_sessions=[d for d in per_day.index if not cal.is_trading_day(d)],
     )
-    return df, report
 
 
 def resample_bars(df: pd.DataFrame, timeframe: Timeframe | str) -> pd.DataFrame:
@@ -376,14 +384,19 @@ def resample_bars(df: pd.DataFrame, timeframe: Timeframe | str) -> pd.DataFrame:
 # --------------------------------------------------------------- armazenamento
 
 
-def _store_path(symbol: str, store: Path | str | None) -> Path:
-    return Path(store or DEFAULT_STORE) / f"{get_instrument(symbol).symbol}.parquet"
+def _store_path(symbol: str, store: Path | str | None, suffix: str = "") -> Path:
+    return Path(store or DEFAULT_STORE) / f"{get_instrument(symbol).symbol}{suffix}.parquet"
 
 
 def save_bars(
-    df: pd.DataFrame, symbol: str, *, store: Path | str | None = None, overwrite: bool = False
+    df: pd.DataFrame,
+    symbol: str,
+    *,
+    store: Path | str | None = None,
+    overwrite: bool = False,
+    suffix: str = "",
 ) -> Path:
-    path = _store_path(symbol, store)
+    path = _store_path(symbol, store, suffix)
     if path.exists() and not overwrite:
         raise FileExistsError(f"{path} ja existe; use overwrite=True (--force) para substituir")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -397,8 +410,15 @@ def load_research_bars(
     *,
     store: Path | str | None = None,
     vault: HoldoutVault | None = None,
+    adjust_rolls: bool = True,
 ) -> pd.DataFrame:
-    """Unica porta de leitura para pesquisa: corta tudo o que esta no holdout da B3."""
+    """Unica porta de leitura para pesquisa: corta tudo o que esta no holdout da B3.
+
+    Em serie emendada por contrato, ``adjust_rolls`` desconta dos contratos novos os
+    saltos das rolagens ja ocorridas. O ajuste so olha para tras e e em pontos, entao
+    nao muda o resultado em R$ de um day trade; so evita que indicadores vejam a
+    rolagem como movimento. Use ``False`` quando o nivel real do preco importar.
+    """
     path = _store_path(symbol, store)
     if not path.exists():
         raise FileNotFoundError(
@@ -409,4 +429,7 @@ def load_research_bars(
     if df.empty:
         raise B3DataError(f"todo o historico de {symbol} esta dentro do holdout")
     df.index.name = INDEX_NAME
-    return resample_bars(df, timeframe)
+    if adjust_rolls and "roll_offset" in df:
+        for col in ("open", "high", "low", "close"):
+            df[col] -= df["roll_offset"]
+    return resample_bars(df[list(OHLCV_COLUMNS)], timeframe)

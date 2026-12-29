@@ -353,6 +353,25 @@ class MT5Adapter(MarketDataAdapter):
             f"(ex.: {contract_symbol(spec.symbol, dt.date.today().year, 12)})"
         )
 
+    def contracts(self, base: str) -> dict[str, bool]:
+        """Vencimentos de ``base`` no servidor -> ja estava visivel no Market Watch?
+
+        So contratos simples (``WINZ26``); opcoes e estrategias de rolagem ficam fora.
+        """
+        if not self.is_available():
+            raise AdapterUnavailable(self._last_error or "terminal MT5 indisponivel")
+        base = base.strip().upper()
+        return {
+            s.name: bool(s.visible)
+            for s in (self._mt5.symbols_get(f"{base}*") or ())
+            if s.name != base and _strip_contract_suffix(s.name) == base and "$" not in s.name
+        }
+
+    def hide(self, symbol: str) -> None:
+        """Tira o simbolo do Market Watch (o terminal recusa se houver grafico aberto)."""
+        if self._connected:
+            self._mt5.symbol_select(symbol, False)
+
     # ----------------------------------------------------------------- fetch
     def fetch(
         self,

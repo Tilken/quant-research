@@ -56,10 +56,17 @@ pip install -e ../B3Base -e .
 python -m quant_core.b3.cli import "C:\dados\WDO@N_BA.csv" --symbol WDO
 
 # Opção B: baixar 1m do terminal MT5 aberto (Windows, pip install MetaTrader5)
+# Baixa cada vencimento (WINZ22, WING23, ...) e emenda a série
 python -m quant_core.b3.cli sync-mt5 --symbol WIN --start 2021-01-01
+# Se a corretora só tiver série contínua pronta
+python -m quant_core.b3.cli sync-mt5 --symbol WIN --start 2021-01-01 --broker-symbol 'WIN$N'
 
 python -m quant_core.b3.cli status
 ```
+
+Na emenda, o contrato do dia é o que mais negociou no pregão anterior, e nenhum contrato é
+operado no dia do vencimento. `load_research_bars` desconta o salto das rolagens já ocorridas,
+sem olhar para a frente (`adjust_rolls=False` devolve o preço real).
 
 O importador descobre o fuso do arquivo pela abertura das 09:00, descarta candles fora do
 pregão e lista pregões ausentes ou curtos. Os dados ficam em `quant_core/data/b3/`, fora do git.
@@ -99,8 +106,8 @@ avaliação final, e 2027 em diante para a seguinte.
 **Limitações:**
 
 - Stop e alvo só executam na abertura do candle seguinte. Para stops curtos, use 1m.
-- As séries contínuas têm salto na rolagem. Ele não entra no resultado, mas distorce
-  indicadores que cruzam a virada do contrato, como médias longas.
+- Série contínua importada de CSV ou de `--broker-symbol` vem com o salto da rolagem. Ele não
+  entra no resultado, mas distorce indicadores que cruzam a virada, como médias longas.
 - As taxas padrão são valores divulgados por corretoras. Calibre com uma nota de corretagem
   real (`B3Base/docs/CUSTOS_E_IMPOSTOS.md`).
 - Os gates usam o resultado antes do IR. O valor depois do IR sai em `net_after_tax_brl`.

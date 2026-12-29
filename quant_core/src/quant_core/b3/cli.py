@@ -8,16 +8,21 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import sys
+import time
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 from b3base.adapters import AdapterError, MT5Adapter, NoDataReturned
 
 from ..data.holdout_vault import HoldoutVault
+from .contracts import contract_expiry, fetch_window, splice_contracts
 from .data import (
     B3_HOLDOUT_REGISTRY,
     B3DataError,
+    B3DataReport,
     load_price_csv,
     load_research_bars,
     prepare_bars,
@@ -25,11 +30,15 @@ from .data import (
 )
 
 
+def _summary(report: B3DataReport, path: Path) -> None:
+    print(report)
+    print(f"  salvo em             {path} ({path.stat().st_size / 1e6:.1f} MB)")
+
+
 def _finish(raw: pd.DataFrame, args: argparse.Namespace) -> int:
     df, report = prepare_bars(raw, args.symbol, source_tz=args.source_tz)
     path = save_bars(df, args.symbol, store=args.store, overwrite=args.force)
-    print(report)
-    print(f"  salvo em             {path} ({path.stat().st_size / 1e6:.1f} MB)")
+    _summary(report, path)
     return 0
 
 
@@ -40,6 +49,45 @@ def cmd_import(args: argparse.Namespace) -> int:
         progress=lambda n: print(f"  {n:,} linhas lidas", file=sys.stderr),
     )
     return _finish(raw, args)
+
+
+def fetch_mt5_contracts(
+    adapter: Any, symbol: str, start: str, *, pause: float = 1.0, today: dt.date | None = None
+) -> dict[str, pd.DataFrame]:
+    """Baixa 1m de cada vencimento, com a hora do servidor, sem fuso."""
+    today = today or dt.date.today()
+    first = pd.Timestamp(start).date()
+    visible = adapter.contracts(symbol)
+    names = sorted(
+        (n for n in visible if contract_expiry(n) >= first and fetch_window(n)[0] <= today),
+        key=contract_expiry,
+    )
+    if not names:
+        raise B3DataError(f"o servidor da corretora nao lista contratos de {symbol} desde {start}")
+    out: dict[str, pd.DataFrame] = {}
+    for k, name in enumerate(names, 1):
+        lo, hi = fetch_window(name)
+        df: pd.DataFrame | None = None
+        # O terminal baixa sob demanda: a 1a resposta pode vir vazia ou incompleta.
+        for attempt in range(6):
+            size = -1 if df is None else len(df)
+            try:
+                df = adapter.fetch(name, "1m", start=lo, end=hi + dt.timedelta(days=1)).df
+            except NoDataReturned:
+                df = None
+            if df is not None and len(df) == size:
+                break
+            time.sleep(pause)
+        if not visible[name]:
+            adapter.hide(name)
+        if df is None:
+            print(f"  [{k}/{len(names)}] {name}: sem dados", file=sys.stderr)
+            continue
+        print(f"  [{k}/{len(names)}] {name}: {len(df):,} candles", file=sys.stderr)
+        out[name] = df.set_axis(df.index.tz_localize(None))
+    if not out:
+        raise B3DataError(f"o terminal nao devolveu candles de nenhum contrato de {symbol}")
+    return out
 
 
 def fetch_mt5_history(
@@ -71,16 +119,25 @@ def fetch_mt5_history(
 
 
 def cmd_sync_mt5(args: argparse.Namespace) -> int:
-    overrides = {args.symbol.upper(): args.broker_symbol} if args.broker_symbol else None
+    symbol = args.symbol.upper()
+    overrides = {symbol: args.broker_symbol} if args.broker_symbol else None
     adapter = MT5Adapter(symbol_overrides=overrides)
     if not adapter.is_available():
         print(adapter.health(), file=sys.stderr)
         return 1
     try:
-        raw = fetch_mt5_history(adapter, args.symbol, args.start, args.end)
+        if args.broker_symbol:
+            return _finish(fetch_mt5_history(adapter, symbol, args.start, args.end), args)
+        raw = fetch_mt5_contracts(adapter, symbol, args.start)
     finally:
         adapter.disconnect()
-    return _finish(raw, args)
+    series, everything, report = splice_contracts(raw, symbol, source_tz=args.source_tz)
+    path = save_bars(series, symbol, store=args.store, overwrite=args.force)
+    save_bars(everything, symbol, store=args.store, overwrite=True, suffix="_contratos")
+    _summary(report, path)
+    for line in report.rolls:
+        print(f"    {line}")
+    return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -113,8 +170,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("sync-mt5", parents=[common, write], help="baixa 1m do terminal MT5 aberto")
     p.add_argument("--start", required=True)
-    p.add_argument("--end")
-    p.add_argument("--broker-symbol", help="nome na corretora, ex.: WIN$N")
+    p.add_argument("--end", help="so com --broker-symbol")
+    p.add_argument(
+        "--broker-symbol",
+        help="usa a serie continua da corretora (ex.: 'WIN$N') em vez de emendar os contratos",
+    )
     p.set_defaults(func=cmd_sync_mt5)
 
     p = sub.add_parser("status", parents=[common], help="holdout e dados disponiveis")

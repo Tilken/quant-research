@@ -75,6 +75,20 @@ class TestHolidays:
         assert dt.date(2026, 11, 15) not in b3_holidays(2026)
         assert dt.date(2026, 11, 15).weekday() == 6
 
+    @pytest.mark.parametrize(
+        ("closed", "last_session"),
+        [
+            (dt.date(2022, 12, 30), dt.date(2022, 12, 29)),  # 31/12 no sabado
+            (dt.date(2023, 12, 29), dt.date(2023, 12, 28)),  # 31/12 no domingo
+            (dt.date(2024, 12, 31), dt.date(2024, 12, 30)),
+        ],
+    )
+    def test_no_session_on_last_business_day_of_the_year(self, closed, last_session):
+        cal = B3HolidayCalendar()
+        assert not cal.is_trading_day(closed)
+        assert cal.previous_trading_day(closed) == last_session
+        assert cal.is_trading_day(last_session)
+
     def test_ash_wednesday_is_partial_not_holiday(self):
         cal = B3HolidayCalendar()
         ash = dt.date(2026, 2, 18)

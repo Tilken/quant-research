@@ -12,8 +12,10 @@ Fontes oficiais
 
 Premissas (LEIA -- ver docs/CUSTOS_E_CALENDARIO.md)
 --------------------------------------------------
-1. A B3 nao negocia em 24/12 e 31/12 mesmo nao sendo feriados legais.
-   Confirmado no comunicado oficial de 2026.
+1. A B3 nao negocia em 24/12 nem no ultimo dia util do ano, mesmo nao
+   sendo feriados legais. E 31/12, ou a sexta-feira anterior quando 31/12
+   cai no fim de semana (ex.: 30/12/2022). Confirmado no comunicado
+   oficial de 2026 e nos dados de 2022.
 2. Quarta-feira de Cinzas e dia de **negociacao parcial**: pre-abertura
    12:45, negociacao a partir de 13:00 (comunicado oficial 2026).
 3. A partir de 2022 a B3 deixou de observar feriados estaduais/municipais
@@ -76,6 +78,11 @@ class PartialSession:
     pre_open: dt.time | None = None
 
 
+def _last_weekday_of_year(year: int) -> dt.date:
+    day = dt.date(year, 12, 31)
+    return day - dt.timedelta(days=max(day.weekday() - 4, 0))
+
+
 def b3_holidays(year: int) -> dict[dt.date, str]:
     """Dias SEM negociacao na B3 no ano informado."""
     easter = easter_sunday(year)
@@ -94,7 +101,7 @@ def b3_holidays(year: int) -> dict[dt.date, str]:
         dt.date(year, 12, 25): "Natal",
         # Sem sessao de negociacao, apesar de nao serem feriados legais.
         dt.date(year, 12, 24): "Vespera de Natal (sem pregao)",
-        dt.date(year, 12, 31): "Vespera de Ano Novo (sem pregao)",
+        _last_weekday_of_year(year): "Vespera de Ano Novo (sem pregao)",
     }
 
     if year >= _BLACK_AWARENESS_NATIONAL_FROM:

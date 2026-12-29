@@ -3,12 +3,14 @@
 Regra de rolagem, toda com informacao disponivel antes da abertura:
 
 * o contrato do dia e o que mais negociou no pregao anterior;
-* nunca se opera um contrato no dia do vencimento, nem se volta para um anterior;
+* nunca se opera um contrato no ultimo dia de negociacao dele, nem se volta para um
+  anterior. No WIN esse dia e o do vencimento; no WDO e o pregao antes do vencimento,
+  quando o preco vai ficando preso a PTAX do dia e deixa de seguir o mercado;
 * se o contrato mais proximo do calendario nao foi baixado, o pregao fica de fora
   (melhor um buraco no relatorio do que um contrato sem liquidez).
 
-``roll_offset`` acumula, em pontos, a diferenca entre contrato novo e antigo no fim
-do pregao anterior a cada rolagem.
+``roll_offset`` acumula, em pontos, a diferenca entre contrato novo e antigo nos
+ultimos minutos antes de cada rolagem.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import re
 from typing import Mapping
 
 import pandas as pd
-from b3base import B3HolidayCalendar
+from b3base import B3HolidayCalendar, get_instrument
 from b3base.adapters.mt5 import EXPIRY_MONTHS, FUTURES_MONTH_CODES
 
 from .data import (
@@ -62,23 +64,30 @@ def fetch_window(name: str) -> tuple[dt.date, dt.date]:
     return expiry - dt.timedelta(days=days), expiry
 
 
+def _last_usable(base: str, expiry: dt.date) -> dt.date:
+    """Vespera do ultimo dia de negociacao do contrato."""
+    day = _CAL.previous_trading_day(expiry)
+    return day if base in ("WIN", "IND") else _CAL.previous_trading_day(day)
+
+
 def _nearest_expiry(base: str, day: dt.date) -> dt.date:
-    """Primeiro vencimento do calendario depois de ``day``."""
+    """Vencimento mais proximo que ainda pode ser operado em ``day``."""
     year, month = day.year, day.month
     while True:
         if month in EXPIRY_MONTHS[base]:
             expiry = _expiry(base, year, month)
-            if expiry > day:
+            if _last_usable(base, expiry) >= day:
                 return expiry
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
 
 
-def _roll_gap(old: pd.DataFrame, new: pd.DataFrame) -> float | None:
-    """Preco novo menos antigo no ultimo minuto em que os dois negociaram."""
+def _roll_gap(old: pd.DataFrame, new: pd.DataFrame, tick: float) -> float | None:
+    """Preco novo menos antigo: mediana dos ultimos 30 minutos em que os dois negociaram."""
     common = old.index.intersection(new.index)
     if common.empty:
         return None
-    return float(new.at[common[-1], "close"] - old.at[common[-1], "close"])
+    last = common.sort_values()[-30:]
+    return round(float((new.loc[last, "close"] - old.loc[last, "close"]).median()) / tick) * tick
 
 
 def splice_contracts(
@@ -115,6 +124,8 @@ def splice_contracts(
         by_day[name] = dict(iter(df.groupby(local[inside].date)))
 
     expiry = {n: contract_expiry(n) for n in names}
+    last_day = {n: _last_usable(base, e) for n, e in expiry.items()}
+    tick = get_instrument(base).tick_size
     have = set(expiry.values())
     volume = {n: {d: float(g["volume"].sum()) for d, g in by_day[n].items()} for n in names}
     current: str | None = None
@@ -129,7 +140,7 @@ def splice_contracts(
             n
             for n in names
             if day in by_day[n]
-            and expiry[n] > day
+            and last_day[n] >= day
             and (current is None or expiry[n] >= expiry[current])
         ]
         if not options:
@@ -138,7 +149,8 @@ def splice_contracts(
         pick = max(options, key=lambda n: volume[n].get(prev_day, 0.0))
         if current is not None and pick != current:
             cut = by_day[pick][day].index[0]
-            gap = _roll_gap(bars[current][bars[current].index < cut], bars[pick][bars[pick].index < cut])
+            old, new = (bars[n][bars[n].index < cut] for n in (current, pick))
+            gap = _roll_gap(old, new, tick)
             offset += gap or 0.0
             rolls.append(f"{day} {current}->{pick} {'sem sobreposicao' if gap is None else f'{gap:+g}'}")
         parts.append(by_day[pick][day].assign(contract=pick, roll_offset=offset))

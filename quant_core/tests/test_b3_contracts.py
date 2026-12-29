@@ -144,6 +144,35 @@ def test_roll_adjustment_is_causal_and_does_not_change_day_trade_pnl(tmp_path):
     assert a.net_pnl_brl == pytest.approx(b.net_pnl_brl, abs=1e-6)
 
 
+def test_wdo_leaves_the_contract_before_its_ptax_day():
+    """No ultimo dia de negociacao o contrato que vence trava na PTAX; o novo segue o mercado."""
+    codes = ("WDOH26", "WDOJ26", "WDOK26", "WDOM26")
+    days = CAL.trading_days(dt.date(2026, 2, 2), dt.date(2026, 5, 22))
+    idx = pd.DatetimeIndex(np.concatenate([pd.date_range(f"{d} 09:00", f"{d} 18:20", freq="1min") for d in days]))
+    dates = pd.Index(idx.date)
+    spot = 5_400 + 0.5 * np.cumsum(np.random.default_rng(8).integers(-4, 5, len(idx)))
+    raw, last_trading = {}, {}
+    for k, code in enumerate(codes):
+        expiry = contract_expiry(code)
+        last_trading[code] = CAL.previous_trading_day(expiry)
+        price = spot + 40.0 * k
+        pinned = (dates == last_trading[code]) & (idx.hour >= 13)
+        if pinned.any():
+            price = np.where(pinned, spot[pinned.argmax()], price)
+        volume = np.where(pinned, 5.0, 900.0 - 100.0 * k)  # o mais antigo lidera ate travar
+        df = pd.DataFrame({c: price for c in ("open", "high", "low", "close")}, index=idx).assign(volume=volume)
+        raw[code] = df[(dates < expiry) & (dates >= expiry - dt.timedelta(days=75))]
+
+    series, _, report = splice_contracts(raw, "WDO")
+    used = pd.Series(series.index.tz_convert(BRT).date, index=series["contract"].to_numpy())
+    for code in codes[:-1]:
+        assert used[code].max() == CAL.previous_trading_day(last_trading[code])
+    assert [r.split()[-1] for r in report.rolls] == ["+40"] * 3
+    adjusted = series["close"] - series["roll_offset"]
+    assert np.allclose(adjusted, spot[: len(adjusted)])
+    assert report.missing_sessions == [] and report.short_sessions == []
+
+
 class _FakeMT5:
     """Servidor sem serie continua (so vencimentos), que entrega o historico aos poucos e
     recusa pedidos maiores que o "Max. barras no grafico", como o terminal real."""

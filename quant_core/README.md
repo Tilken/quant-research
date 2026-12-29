@@ -66,7 +66,8 @@ python -m quant_core.b3.cli status
 ```
 
 Na emenda, o contrato do dia é o que mais negociou no pregão anterior, e nenhum contrato é
-operado no dia do vencimento. `load_research_bars` desconta o salto das rolagens já ocorridas,
+operado no seu último dia de negociação (no WDO, o pregão antes do vencimento, em que o preço
+fica preso à PTAX). `load_research_bars` desconta o salto das rolagens já ocorridas,
 sem olhar para a frente (`adjust_rolls=False` devolve o preço real).
 
 O importador descobre o fuso do arquivo pela abertura das 09:00, descarta candles fora do

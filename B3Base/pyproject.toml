@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "b3base"
+version = "0.1.0"
+description = "Camada desacoplada de dados, custos e calendario da B3 (WDO/WIN/USDBRL)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=2.0",
+    "yfinance>=0.2.40",
+]
+
+[project.optional-dependencies]
+mt5 = ["MetaTrader5>=5.0.45"]   # Windows, Python 64-bit
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+b3base = "b3base.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["b3base*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers -m 'not network'"
+markers = [
+    "network: teste que acessa a internet (rode com: pytest -m network)",
+]

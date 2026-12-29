@@ -1,11 +1,16 @@
 """Anti-overfitting validation engine — the core of quant_core."""
 
 from .carry_simulator import CarrySimulationResult, simulate_carry
-from .causality import CausalityReport, CausalityViolation, check_signal_causality
+from .causality import (
+    CausalityReport,
+    CausalityViolation,
+    check_signal_causality,
+    check_signal_lag,
+)
 from .cpcv import CPCVConfig, CPCVResult, run_cpcv
 from .monte_carlo import MonteCarloResult, run_monte_carlo
 from .pbo import PBOResult, align_return_series, compute_pbo
-from .pipeline import ValidationPolicy, ValidationReport, validate_strategy
+from .pipeline import MarketProfile, ValidationPolicy, ValidationReport, validate_strategy
 from .regimes import RegimeMetrics, classify_regimes, compute_regime_breakdown
 from .simulator import (
     SimulationResult,
@@ -31,6 +36,7 @@ __all__ = [
     "CausalityReport",
     "CausalityViolation",
     "check_signal_causality",
+    "check_signal_lag",
     "RegimeMetrics",
     "classify_regimes",
     "compute_regime_breakdown",
@@ -62,6 +68,7 @@ __all__ = [
     "CostStressResult",
     "check_parameter_stability",
     "check_cost_stress",
+    "MarketProfile",
     "ValidationPolicy",
     "ValidationReport",
     "validate_strategy",

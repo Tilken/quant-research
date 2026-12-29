@@ -168,3 +168,54 @@ def check_signal_causality(
         max_abs_diff=max_diff,
         detail="causal (truncation invariance verified)",
     )
+
+
+def check_signal_lag(
+    signal_fn: Callable[[Any, Mapping[str, Any]], Any],
+    data: pd.DataFrame,
+    params: Mapping[str, Any],
+    *,
+    n_checkpoints: int = 40,
+    atol: float = 1e-10,
+) -> CausalityReport:
+    """Verify that the position on bar ``t`` does not depend on bar ``t`` itself.
+
+    Truncation invariance cannot see this leak: a signal computed from ``close[t]``
+    and placed on bar ``t`` never uses later bars, yet it earns the very move it was
+    computed from. Here the last bar of each prefix is replaced by a sharp up move
+    and a sharp down move; the position on that bar must not change.
+    """
+    n = len(data)
+    if n < 60:
+        return CausalityReport(True, 0, 0.0, detail=f"skipped (n={n} < 60)")
+
+    cutoffs = sorted({int(c) for c in np.linspace(int(n * 0.40), n, max(1, n_checkpoints))})
+    max_diff = 0.0
+    for cutoff in cutoffs:
+        last: list[float] = []
+        for factor in (1.0, 1.05, 0.95):
+            sub = data.iloc[:cutoff].copy()
+            o, h, l, c, v = (float(sub[k].iloc[-1]) for k in ("open", "high", "low", "close", "volume"))
+            bar = (o, max(h, c * factor), min(l, c * factor), c * factor, v * (1.0 if factor == 1.0 else 5.0))
+            sub.iloc[-1, sub.columns.get_indexer(["open", "high", "low", "close", "volume"])] = bar
+            last.append(float(np.nan_to_num(signal_fn(sub, params).iloc[-1], nan=0.0)))
+        diff = max(abs(x - last[0]) for x in last)
+        max_diff = max(max_diff, diff)
+        if diff > atol:
+            return CausalityReport(
+                is_causal=False,
+                n_checkpoints=len(cutoffs),
+                max_abs_diff=max_diff,
+                first_violation_cutoff=cutoff,
+                first_violation_bar=cutoff - 1,
+                detail=(
+                    f"same-bar leak at bar={cutoff - 1}: position depends on the bar it earns "
+                    "(apply shift_and_clip)"
+                ),
+            )
+    return CausalityReport(
+        is_causal=True,
+        n_checkpoints=len(cutoffs),
+        max_abs_diff=max_diff,
+        detail="causal (truncation invariance and 1-bar lag verified)",
+    )

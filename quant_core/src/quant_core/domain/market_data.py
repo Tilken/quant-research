@@ -89,6 +89,7 @@ class Timeframe:
 
 
 TIMEFRAMES: dict[str, Timeframe] = {
+    "1m": Timeframe("1m", 60),
     "5m": Timeframe("5m", 300),
     "15m": Timeframe("15m", 900),
     "30m": Timeframe("30m", 1_800),
@@ -103,6 +104,11 @@ TIMEFRAMES: dict[str, Timeframe] = {
 }
 
 _TIMEFRAME_ALIASES: dict[str, str] = {
+    "1min": "1m",
+    "m1": "1m",
+    "m5": "5m",
+    "m15": "15m",
+    "m30": "30m",
     "5min": "5m",
     "15min": "15m",
     "30min": "30m",
@@ -119,6 +125,7 @@ _TIMEFRAME_ALIASES: dict[str, str] = {
 }
 
 _PANDAS_FREQ: dict[str, str] = {
+    "1m": "1min",
     "5m": "5min",
     "15m": "15min",
     "30m": "30min",

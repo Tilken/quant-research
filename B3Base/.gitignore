@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+.env
+.idea/
+.vscode/
+
+# Segredos do MT5 nunca entram no repo.
+mt5_credentials*
+*.secret
+
+# Dados de mercado nunca entram no repo.
+data/

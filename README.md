@@ -43,6 +43,7 @@ Relatórios completos:
 
 ```text
 ├── quant_core/       # Motor quant modular, determinístico e testado (HoldoutVault, CPCV, PBO, DSR)
+├── B3Base/           # Regras da B3: contratos, custos, IR, calendário e adaptador MetaTrader 5
 ├── Econofisica/      # Laboratório de pesquisa, features de microestrutura/econofísica e relatórios OOT
 ├── CryptoQuant/      # Backtester vetorizado, evolução diferencial, análise de rejeição e API/UI
 └── Felipool/         # Otimizador de liquidez on-chain com simulação de Monte Carlo
@@ -60,6 +61,6 @@ Relatórios completos:
 
 ```bash
 cd quant_core
-pip install -e .
+pip install -e ../B3Base -e .
 pytest
 ```

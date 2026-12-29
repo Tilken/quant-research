@@ -1,0 +1,19 @@
+# Holdout da B3 (WIN/WDO), definido em 2026-12-29, antes de qualquer teste com dado
+# intradiario da B3 neste projeto. Mover estas datas depois de ver resultado invalida
+# o experimento. Registro separado do de cripto: outro mercado, outra contagem de testes.
+active_train_end_utc: '2026-06-30T23:59:59Z'
+windows:
+- id: b3_daytrade_virgin_v1
+  start_utc: '2026-07-01T00:00:00Z'
+  end_utc: '2026-12-31T23:59:59Z'
+  status: locked
+  burned_at_utc: null
+  reason: Segundo semestre de 2026, reservado para a primeira avaliacao final de day trade em WIN/WDO.
+  hashes: {}
+- id: b3_daytrade_virgin_v2
+  start_utc: '2027-01-01T00:00:00Z'
+  end_utc: null
+  status: locked
+  burned_at_utc: null
+  reason: Janela futura (forward-only), para depois do consumo de b3_daytrade_virgin_v1.
+  hashes: {}

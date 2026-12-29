@@ -16,7 +16,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 
 import numpy as np
 import pandas as pd
@@ -27,7 +27,7 @@ from ..domain.costs import CRYPTO_PERP_DEFAULT_COSTS, CostModel, ExecutionLiquid
 from ..domain.market_data import Timeframe
 from ..domain.strategy import Strategy, StrategyKind
 from .capital_tiers import evaluate_capital_tiers_from_oos
-from .causality import CausalityReport, check_signal_causality
+from .causality import CausalityReport, check_signal_causality, check_signal_lag
 from .cpcv import CPCVConfig, CPCVResult, run_cpcv
 from .monte_carlo import MonteCarloResult, run_monte_carlo
 from .pbo import PBOResult, align_return_series, compute_pbo
@@ -40,6 +40,31 @@ from .walk_forward import WalkForwardConfig, WalkForwardResult, run_walk_forward
 DEFAULT_POLICY_PATH = (
     Path(__file__).resolve().parents[3] / "configs" / "validation_policy.yaml"
 )
+
+
+class MarketProfile(Protocol):
+    """Market-specific simulation for ``validate_strategy`` (e.g. B3 day trade).
+
+    ``simulate`` returns a ``SimulationResult`` whose ``bar_returns`` are sampled at
+    ``return_timeframe``; every statistical gate then runs on those returns.
+    ``regime_close`` must share the index of those returns.
+    """
+
+    return_timeframe: Timeframe
+    periods_per_year: float
+
+    def simulate(
+        self,
+        data: pd.DataFrame,
+        positions: pd.Series,
+        timeframe: Timeframe,
+        *,
+        stress_multiplier: float,
+        keep_curves: bool,
+        collect_trades: bool,
+    ) -> SimulationResult: ...
+
+    def regime_close(self, data: pd.DataFrame) -> pd.Series: ...
 
 
 @dataclass(frozen=True)
@@ -186,11 +211,24 @@ def validate_strategy(
     prior_global_trials: int = 0,
     trading_days_per_year: float = 365.0,
     n_bootstrap: int = 300,
+    market: MarketProfile | None = None,
 ) -> ValidationReport:
-    """Run the complete anti-overfitting validation pipeline on a Strategy."""
+    """Run the complete anti-overfitting validation pipeline on a Strategy.
+
+    With ``market`` set, that profile replaces the 24/7 percentage-cost simulator:
+    ``cost_model``, ``liquidity``, ``funding_data`` and ``trading_days_per_year`` are
+    not used, and signals must also pass the 1-bar execution lag check.
+    """
     pol = policy or ValidationPolicy.from_yaml()
     tf = Timeframe.parse(timeframe)
-    bars_per_year = tf.bars_per_year(trading_days_per_year)
+    if market is None:
+        ret_tf = tf
+        bars_per_year = tf.bars_per_year(trading_days_per_year)
+    else:
+        if strategy.meta.kind != StrategyKind.DIRECTIONAL or not isinstance(data, pd.DataFrame):
+            raise ValueError("market profiles support single-asset directional strategies only")
+        ret_tf = market.return_timeframe
+        bars_per_year = market.periods_per_year
     space = strategy.param_space()
     configs = enumerate_configs(space)
     n_free = len(strategy.meta.free_params)
@@ -206,6 +244,8 @@ def validate_strategy(
     # Gate 0b: Automated Causality / Look-Ahead Check on representative config
     sample_cfg = configs[len(configs) // 2]
     caus_rep = check_signal_causality(strategy.generate_signals, data, sample_cfg)
+    if market is not None and caus_rep.is_causal:
+        caus_rep = check_signal_lag(strategy.generate_signals, data, sample_cfg)
     gates["causality"] = caus_rep.is_causal
     if not caus_rep.is_causal:
         reasons.append(f"look-ahead bias detected: {caus_rep.detail}")
@@ -230,6 +270,38 @@ def validate_strategy(
     sharpe_by_key: dict[str, float] = {}
     trades_by_key: dict[str, int] = {}
 
+    def _simulate_single(
+        sig: Any,
+        *,
+        stress: float = 1.0,
+        keep_curves: bool = True,
+        collect_trades: bool = False,
+    ) -> SimulationResult:
+        assert isinstance(data, pd.DataFrame) and isinstance(sig, pd.Series)
+        if market is not None:
+            return market.simulate(
+                data,
+                sig,
+                tf,
+                stress_multiplier=stress,
+                keep_curves=keep_curves,
+                collect_trades=collect_trades,
+            )
+        return simulate_directional(
+            data,
+            sig,
+            tf,
+            cost_model=cost_model,
+            funding_df=funding_data if isinstance(funding_data, pd.DataFrame) else None,
+            liquidity=liquidity,
+            stress_multiplier=stress,
+            trading_days_per_year=trading_days_per_year,
+            compute_regimes=False,
+            keep_curves=keep_curves,
+            symbol=symbol if collect_trades else "",
+            collect_trades=collect_trades,
+        )
+
     def _eval_one_cfg(cfg: dict[str, Any]) -> tuple[str, dict[str, Any], SimulationResult]:
         k_loc = config_key(cfg)
         sig_loc = strategy.generate_signals(data, cfg)
@@ -247,19 +319,7 @@ def validate_strategy(
                 keep_curves=True,
             )
         else:
-            assert isinstance(data, pd.DataFrame) and isinstance(sig_loc, pd.Series)
-            res_loc = simulate_directional(
-                data,
-                sig_loc,
-                tf,
-                cost_model=cost_model,
-                funding_df=funding_data if isinstance(funding_data, pd.DataFrame) else None,
-                liquidity=liquidity,
-                stress_multiplier=1.0,
-                trading_days_per_year=trading_days_per_year,
-                compute_regimes=False,
-                keep_curves=True,
-            )
+            res_loc = _simulate_single(sig_loc)
         return k_loc, cfg, res_loc
 
     eval_tuples = parallel_map_configs(_eval_one_cfg, configs)
@@ -367,19 +427,7 @@ def validate_strategy(
                 keep_curves=False,
             )
         else:
-            assert isinstance(data, pd.DataFrame) and isinstance(sig, pd.Series)
-            sr_res = simulate_directional(
-                data,
-                sig,
-                tf,
-                cost_model=cost_model,
-                funding_df=funding_data if isinstance(funding_data, pd.DataFrame) else None,
-                liquidity=liquidity,
-                stress_multiplier=mult,
-                trading_days_per_year=trading_days_per_year,
-                compute_regimes=False,
-                keep_curves=False,
-            )
+            sr_res = _simulate_single(sig, stress=mult, keep_curves=False)
         return sr_res.sharpe, sr_res.total_return_pct
 
     cost_stress = check_cost_stress(
@@ -429,7 +477,7 @@ def validate_strategy(
         oos_arr,
         bars_per_year,
         n_bootstrap=n_bootstrap,
-        avg_block_len=max(6, int(round(24 * 3600 / max(tf.seconds, 3600)))),
+        avg_block_len=max(6, int(round(24 * 3600 / max(ret_tf.seconds, 3600)))),
         alpha=pol.bootstrap_p_value_max,
     )
     gates["bootstrap"] = boot.passes
@@ -442,12 +490,14 @@ def validate_strategy(
     oos_reg_dict: dict[str, dict[str, Any]] = {}
     regime_ok = True
     if oos_ret_series is not None and len(oos_ret_series) >= 30:
-        if isinstance(data, pd.DataFrame):
+        if market is not None and isinstance(data, pd.DataFrame):
+            ref_close = market.regime_close(data)
+        elif isinstance(data, pd.DataFrame):
             ref_close = data["close"]
         else:
             ref_sym = "BTC" if "BTC" in data else sorted(data)[0]
             ref_close = data[ref_sym]["close"]
-        reg_series = classify_regimes(ref_close, tf)
+        reg_series = classify_regimes(ref_close, ret_tf)
         reg_bd = compute_regime_breakdown(oos_ret_series, reg_series, bars_per_year)
         oos_reg_dict = {k: v.to_dict() for k, v in reg_bd.items()}
 
@@ -471,7 +521,10 @@ def validate_strategy(
     # applying per-day slippage jitter on non-trading holding days would double-charge phantom costs.
     mc_res = None
     if oos_ret_series is not None and len(oos_ret_series) >= 20:
-        oos_daily_mc = (1.0 + oos_ret_series.fillna(0.0)).resample("1D").prod() - 1.0
+        if market is not None and ret_tf.code == "1d":
+            oos_daily_mc = oos_ret_series.fillna(0.0)  # already one row per session, no weekends
+        else:
+            oos_daily_mc = (1.0 + oos_ret_series.fillna(0.0)).resample("1D").prod() - 1.0
         mc_res = run_monte_carlo(
             oos_daily_mc.to_numpy(dtype=np.float64),
             n_simulations=max(200, n_bootstrap),
@@ -506,21 +559,7 @@ def validate_strategy(
                 collect_trades=True,
             )
         else:
-            assert isinstance(data, pd.DataFrame) and isinstance(sig_best, pd.Series)
-            tr_sim = simulate_directional(
-                data,
-                sig_best,
-                tf,
-                cost_model=cost_model,
-                funding_df=funding_data if isinstance(funding_data, pd.DataFrame) else None,
-                liquidity=liquidity,
-                stress_multiplier=1.0,
-                trading_days_per_year=trading_days_per_year,
-                compute_regimes=False,
-                keep_curves=True,
-                symbol=symbol,
-                collect_trades=True,
-            )
+            tr_sim = _simulate_single(sig_best, collect_trades=True)
 
         if tr_sim.bar_returns is not None and oos_ret_series is not None and len(oos_ret_series) > 0:
             split_ts = oos_ret_series.index[0]
@@ -557,9 +596,10 @@ def validate_strategy(
         visual = {}
 
     # Compute realistic Capital-Tier Viability ($100, $1k, $10k, $100k)
+    # (USD tiers and lot filters are crypto-specific; market profiles size in contracts)
     cap_tiers: dict[str, dict[str, Any]] = {}
     try:
-        if oos_ret_series is not None and len(oos_ret_series) >= 15:
+        if market is None and oos_ret_series is not None and len(oos_ret_series) >= 15:
             if strategy.meta.kind == StrategyKind.CROSS_SECTIONAL and isinstance(data, Mapping):
                 sig_best_cap = strategy.generate_signals(data, best_params)
                 sig_df = pd.DataFrame({s: ser for s, ser in sig_best_cap.items()}).fillna(0.0)

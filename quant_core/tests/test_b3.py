@@ -436,6 +436,9 @@ class _FakeTerminal:
         self.df = df.copy()
         self.df.index = df.index.tz_convert(BRT).tz_localize(None).tz_localize("UTC")
 
+    def max_bars(self):
+        return 100_000
+
     def fetch(self, symbol, timeframe, *, start, end):
         lo, hi = (pd.Timestamp(x).tz_localize("UTC") for x in (start, end))
         part = self.df[(self.df.index >= lo) & (self.df.index < hi)]
@@ -444,10 +447,11 @@ class _FakeTerminal:
         return type("MD", (), {"df": part})()
 
 
-def test_mt5_history_is_stitched_by_month_without_duplicates():
+def test_mt5_history_is_stitched_by_month_without_duplicates(capsys):
     idx = _index(_days("2024-02-15", "2024-04-15"), freq="1min", end="18:24")
     df = _bars(idx, 130_000.0 + 5.0 * (np.arange(len(idx)) % 50))
     raw = fetch_mt5_history(_FakeTerminal(df), "WIN", "2024-01-01", "2024-05-01")
+    assert "Unlimited" in capsys.readouterr().err  # limite padrao corta serie longa
     got, report = prepare_bars(raw, "WIN")
     pd.testing.assert_frame_equal(got, df, check_freq=False, check_index_type=False)
     assert report.source_tz == BRT

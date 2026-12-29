@@ -65,6 +65,7 @@ def fetch_mt5_contracts(
     if not names:
         raise B3DataError(f"o servidor da corretora nao lista contratos de {symbol} desde {start}")
     out: dict[str, pd.DataFrame] = {}
+    reason = ""
     for k, name in enumerate(names, 1):
         lo, hi = fetch_window(name)
         df: pd.DataFrame | None = None
@@ -72,9 +73,11 @@ def fetch_mt5_contracts(
         for attempt in range(6):
             size = -1 if df is None else len(df)
             try:
-                df = adapter.fetch(name, "1m", start=lo, end=hi + dt.timedelta(days=1)).df
-            except NoDataReturned:
-                df = None
+                # Por posicao, nao por data: o terminal recusa um intervalo com mais minutos
+                # do que o "Max. barras no grafico", mesmo que o contrato tenha poucos candles.
+                df = adapter.fetch(name, "1m", limit=100_000).df
+            except NoDataReturned as exc:
+                df, reason = None, str(exc)
             if df is not None and len(df) == size:
                 break
             time.sleep(pause)
@@ -83,10 +86,19 @@ def fetch_mt5_contracts(
         if df is None:
             print(f"  [{k}/{len(names)}] {name}: sem dados", file=sys.stderr)
             continue
-        print(f"  [{k}/{len(names)}] {name}: {len(df):,} candles", file=sys.stderr)
-        out[name] = df.set_axis(df.index.tz_localize(None))
+        df = df.set_axis(df.index.tz_localize(None))
+        total = len(df)
+        df = df.loc[pd.Timestamp(lo) : pd.Timestamp(hi) + pd.Timedelta(days=1)]
+        print(
+            f"  [{k}/{len(names)}] {name}: {len(df):,} candles no periodo util ({total:,} no total)",
+            file=sys.stderr,
+        )
+        if len(df):
+            out[name] = df
     if not out:
-        raise B3DataError(f"o terminal nao devolveu candles de nenhum contrato de {symbol}")
+        raise B3DataError(
+            f"o terminal nao devolveu candles uteis de nenhum contrato de {symbol}. {reason}"
+        )
     return out
 
 
@@ -96,7 +108,14 @@ def fetch_mt5_history(
     """Baixa 1m mes a mes. Devolve a hora do servidor, sem fuso, para ``prepare_bars``."""
     lo = pd.Timestamp(start)
     hi = pd.Timestamp(end) if end else pd.Timestamp.now().normalize() + pd.Timedelta(days=1)
+    if adapter.max_bars() < 1_000_000:
+        print(
+            f"  aviso: o terminal so entrega {adapter.max_bars():,} candles por ativo. Em Ferramentas "
+            '> Opcoes > Graficos, ponha "Max. barras no grafico" em Unlimited e reabra o MT5.',
+            file=sys.stderr,
+        )
     parts: list[pd.DataFrame] = []
+    reason = ""
     while lo < hi:
         nxt = min(lo + pd.DateOffset(months=1), hi)
         try:
@@ -104,13 +123,14 @@ def fetch_mt5_history(
             part = adapter.fetch(symbol, "1m", start=lo - pd.Timedelta(days=1), end=nxt).df
             parts.append(part)
             print(f"  {lo:%Y-%m}: {len(part):,} candles", file=sys.stderr)
-        except NoDataReturned:
+        except NoDataReturned as exc:
+            reason = str(exc)
             print(f"  {lo:%Y-%m}: sem dados no terminal", file=sys.stderr)
         lo = nxt
     if not parts:
         raise B3DataError(
             "o terminal nao devolveu nenhum candle. Abra o grafico M1 do ativo e role "
-            "para tras para baixar o historico (ver B3Base/docs/MT5_SETUP.md)"
+            f"para tras para baixar o historico (ver B3Base/docs/MT5_SETUP.md). {reason}"
         )
     raw = pd.concat(parts)
     raw = raw[~raw.index.duplicated(keep="last")].sort_index()

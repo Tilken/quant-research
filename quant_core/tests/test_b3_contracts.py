@@ -145,7 +145,8 @@ def test_roll_adjustment_is_causal_and_does_not_change_day_trade_pnl(tmp_path):
 
 
 class _FakeMT5:
-    """Servidor sem serie continua (so vencimentos), que entrega o historico aos poucos."""
+    """Servidor sem serie continua (so vencimentos), que entrega o historico aos poucos e
+    recusa pedidos maiores que o "Max. barras no grafico", como o terminal real."""
 
     TIMEFRAME_M1 = 1
 
@@ -159,6 +160,9 @@ class _FakeMT5:
 
     def shutdown(self):
         return None
+
+    def terminal_info(self):
+        return SimpleNamespace(maxbars=100_000)
 
     def last_error(self):
         return (-2, "Terminal: Invalid params")
@@ -174,12 +178,25 @@ class _FakeMT5:
         return name in self.data
 
     def copy_rates_range(self, name, _tf, start, end):
-        k = self.calls[name] = self.calls.get(name, 0) + 1
-        df = self.data[name].loc[start:end]
+        if (end - start).total_seconds() / 60 > 100_000:
+            return None
+        return self._records(self.data[name].loc[start:end])
+
+    def copy_rates_from_pos(self, name, _tf, pos, count):
+        if count > 100_000:
+            return None
+        if pos == 0:
+            self.calls[name] = self.calls.get(name, 0) + 1
+        k = self.calls[name]
+        df = self.data[name]
         if k == 1:
             return None  # primeira chamada: o terminal ainda esta baixando
         if k == 2:
             df = df.iloc[len(df) // 2 :]
+        return self._records(df.iloc[max(len(df) - pos - count, 0) : max(len(df) - pos, 0)])
+
+    @staticmethod
+    def _records(df):
         rec = np.zeros(len(df), dtype=[("time", "<i8"), *((c, "<f8") for c in ("open", "high", "low", "close")), ("tick_volume", "<u8"), ("spread", "<i4"), ("real_volume", "<u8")])
         rec["time"] = df.index.as_unit("s").asi8
         for c in ("open", "high", "low", "close"):
@@ -204,6 +221,30 @@ def test_sync_mt5_downloads_and_splices_contracts(tmp_path, monkeypatch, capsys)
     assert (tmp_path / "WIN_contratos.parquet").exists()
     assert sorted(fake.hidden) == ["WING23", "WINJ23", "WINZ22"]  # WINM23 ja estava visivel
     assert cli.main(args) == 1  # nao sobrescreve sem --force
+
+
+def test_adapter_pages_long_histories_without_gaps(monkeypatch):
+    raw, _ = _market(codes=("WINZ22",), freq="1min")
+    want = raw["WINZ22"]
+    assert len(want) > 40_000
+    fake = _FakeMT5(raw)
+    fake.calls["WINZ22"] = 2  # historico ja baixado
+    monkeypatch.setitem(sys.modules, "MetaTrader5", fake)
+    adapter = MT5Adapter()
+    got = adapter.fetch("WINZ22", "1m", limit=100_000).df
+    pd.testing.assert_index_equal(got.index.tz_localize(None), want.index, exact=False, check_names=False)
+    assert (got["close"].to_numpy() == want["close"].to_numpy()).all()
+    assert len(adapter.fetch("WINZ22", "1m", limit=12_345).df) == 12_345
+
+
+def test_sync_mt5_reports_why_the_terminal_returned_nothing(tmp_path, monkeypatch, capsys):
+    raw, _ = _market()
+    fake = _FakeMT5(raw)
+    fake.copy_rates_from_pos = lambda *_a: None
+    monkeypatch.setitem(sys.modules, "MetaTrader5", fake)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+    assert cli.main(["sync-mt5", "--symbol", "WIN", "--start", "2021-01-01", "--store", str(tmp_path)]) == 1
+    assert "[-2] Terminal: Invalid params" in capsys.readouterr().err
 
 
 def test_adapter_lists_only_plain_contracts(monkeypatch):

@@ -58,7 +58,8 @@ python -m quant_core.b3.cli import "C:\dados\WDO@N_BA.csv" --symbol WDO
 # Opção B: baixar 1m do terminal MT5 aberto (Windows, pip install MetaTrader5)
 # Baixa cada vencimento (WINZ22, WING23, ...) e emenda a série
 python -m quant_core.b3.cli sync-mt5 --symbol WIN --start 2021-01-01
-# Se a corretora só tiver série contínua pronta
+# Com a série contínua da corretora. Antes, em Ferramentas > Opções > Gráficos, ponha
+# "Máx. barras no gráfico" em Unlimited e reabra o MT5; o padrão corta a série em ~100 mil candles
 python -m quant_core.b3.cli sync-mt5 --symbol WIN --start 2021-01-01 --broker-symbol 'WIN$N'
 
 python -m quant_core.b3.cli status

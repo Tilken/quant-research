@@ -31,6 +31,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ..instruments import INSTRUMENTS, get_instrument
@@ -65,6 +66,9 @@ EXPIRY_MONTHS = {
     "WIN": (2, 4, 6, 8, 10, 12),
     "IND": (2, 4, 6, 8, 10, 12),
 }
+
+#: Barras por chamada; bem abaixo do "Max. barras no grafico" padrao (100.000).
+_PAGE_BARS = 10_000
 
 #: Timeframe canonico -> nome do atributo no pacote MetaTrader5.
 _MT5_TIMEFRAME_ATTR = {
@@ -367,10 +371,35 @@ class MT5Adapter(MarketDataAdapter):
             if s.name != base and _strip_contract_suffix(s.name) == base and "$" not in s.name
         }
 
+    def max_bars(self) -> int:
+        """Limite "Max. barras no grafico" do terminal, que vale tambem para o Python."""
+        if not self.is_available():
+            raise AdapterUnavailable(self._last_error or "terminal MT5 indisponivel")
+        return int(self._mt5.terminal_info().maxbars)
+
     def hide(self, symbol: str) -> None:
         """Tira o simbolo do Market Watch (o terminal recusa se houver grafico aberto)."""
         if self._connected:
             self._mt5.symbol_select(symbol, False)
+
+    def _latest_rates(self, broker_symbol: str, mt5_tf: Any, count: int) -> Any:
+        """Ultimas ``count`` barras, em blocos: o terminal recusa pedidos grandes demais.
+
+        Se chegar barra nova entre dois blocos eles se sobrepoem, nunca deixam buraco;
+        a repeticao sai em ``_normalize_mt5_rates``.
+        """
+        parts: list[Any] = []
+        have = 0
+        while have < count:
+            n = min(_PAGE_BARS, count - have)
+            rates = self._mt5.copy_rates_from_pos(broker_symbol, mt5_tf, have, n)
+            if rates is None or len(rates) == 0:
+                break
+            parts.append(rates)
+            have += len(rates)
+            if len(rates) < n:
+                break
+        return np.concatenate(parts[::-1]) if parts else None
 
     # ----------------------------------------------------------------- fetch
     def fetch(
@@ -410,8 +439,7 @@ class MT5Adapter(MarketDataAdapter):
             )
 
         if start is None and end is None:
-            count = limit or 5_000
-            rates = mt5.copy_rates_from_pos(broker_sym, mt5_tf, 0, count)
+            rates = self._latest_rates(broker_sym, mt5_tf, limit or 5_000)
         else:
             start_dt = _to_naive_utc(start) if start is not None else dt.datetime(2000, 1, 1)
             end_dt = _to_naive_utc(end) if end is not None else dt.datetime.utcnow()
